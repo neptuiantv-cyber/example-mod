@@ -47,7 +47,7 @@ static ClickDots* g_dots = nullptr;
 
 class ClickDots : public CCNode {
     struct Dot {
-        CCDrawNode* node = nullptr;
+        CCSprite* node = nullptr;
         bool held = false;
         bool human = false;
         float linger = 0.f;
@@ -79,15 +79,25 @@ class ClickDots : public CCNode {
         if (!CCNode::init()) return false;
         m_key = std::move(key);
 
-        float radius = Mod::get()->getSettingValue<int64_t>("size") / 2.f;
-        float alpha = Mod::get()->getSettingValue<int64_t>("opacity") / 100.f;
+        float size = static_cast<float>(Mod::get()->getSettingValue<int64_t>("size"));
+        auto opacity = static_cast<GLubyte>(Mod::get()->getSettingValue<int64_t>("opacity") * 255 / 100);
 
         for (auto& dot : m_dots) {
-            dot.node = CCDrawNode::create();
-            dot.node->setBlendFunc({ GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA });
-            dot.node->drawDot({ 0.f, 0.f }, radius, { 1.f, 1.f, 1.f, alpha });
+            dot.node = CCSprite::createWithSpriteFrameName("d_circle_01_001.png");
+            if (!dot.node) return false;
+            dot.node->setScale(size / dot.node->getContentSize().width);
+            dot.node->setOpacity(opacity);
             dot.node->setVisible(false);
             this->addChild(dot.node);
+        }
+
+        if (Mod::get()->getSettingValue<bool>("show-status")) {
+            auto win = CCDirector::get()->getWinSize();
+            auto label = CCLabelBMFont::create("Click Indicator Working", "bigFont.fnt");
+            label->setScale(0.3f);
+            label->setOpacity(160);
+            label->setPosition({ win.width / 2.f, win.height - 24.f });
+            this->addChild(label);
         }
 
         this->load();
