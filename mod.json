@@ -5,13 +5,16 @@
     },
     "id": "marzious.click-indicator",
     "name": "Click Indicator",
-    "version": "v1.0.0",
+    "version": "v1.1.0",
     "developer": "Marzious",
-    "description": "A click dot that follows your finger and replays with macros.",
+    "description": "Click dot, macro input lock and click speed check.",
+    "dependencies": {
+        "geode.node-ids": ">=v1.25.0"
+    },
     "settings": {
         "enabled": {
             "type": "bool",
-            "name": "Enabled",
+            "name": "Show Click Dot",
             "default": true
         },
         "show-status": {
@@ -48,9 +51,32 @@
         "side": {
             "type": "string",
             "name": "Macro Click Side",
-            "description": "Used when there is no recorded path",
             "default": "Right",
             "one-of": ["Left", "Right"]
+        },
+        "auto-lock": {
+            "type": "bool",
+            "name": "Auto Lock During Macro",
+            "default": true
+        },
+        "lock-input": {
+            "type": "bool",
+            "name": "Always Lock Finger",
+            "default": false
+        },
+        "min-gap": {
+            "type": "int",
+            "name": "Human Min Click Gap (ms)",
+            "default": 50,
+            "min": 1,
+            "max": 200
+        },
+        "min-hold": {
+            "type": "int",
+            "name": "Human Min Hold (ms)",
+            "default": 20,
+            "min": 1,
+            "max": 100
         }
     }
 }
