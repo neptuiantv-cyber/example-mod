@@ -1,17 +1,54 @@
 {
-	"geode": "$GEODE_VERSION",
-	"gd": {
-		"win": "2.2081",
-		"android": "2.2081",
-		"mac": "2.2081",
-		"ios": "2.2081"
-	},
-	"id": "$MOD_ID",
-	"name": "$MOD_NAME",
-	"version": "$MOD_VERSION",
-	"developer": "$MOD_DEVELOPER",
-	"description": "$MOD_DESCRIPTION",
-	"dependencies": {
-		"geode.node-ids": ">=v1.23.3"
-	}
+    "geode": "6.1.0",
+    "gd": {
+        "android": "2.2091",
+        "ios": "2.2091",
+        "win": "2.2091",
+        "mac": "2.2091"
+    },
+    "id": "marzious.click-indicator",
+    "name": "Click Indicator",
+    "version": "v1.0.0",
+    "developer": "Marzious",
+    "description": "A click dot that follows your finger and replays with macros.",
+    "settings": {
+        "enabled": {
+            "type": "bool",
+            "name": "Enabled",
+            "default": true
+        },
+        "size": {
+            "type": "int",
+            "name": "Dot Size",
+            "default": 22,
+            "min": 6,
+            "max": 100,
+            "control": { "slider": true }
+        },
+        "opacity": {
+            "type": "int",
+            "name": "Opacity %",
+            "default": 55,
+            "min": 10,
+            "max": 100,
+            "control": { "slider": true }
+        },
+        "record-path": {
+            "type": "bool",
+            "name": "Record Finger Path",
+            "default": true
+        },
+        "use-path": {
+            "type": "bool",
+            "name": "Replay Finger Path",
+            "default": true
+        },
+        "side": {
+            "type": "string",
+            "name": "Macro Click Side",
+            "description": "Used when there is no recorded path",
+            "default": "Right",
+            "one-of": ["Left", "Right"]
+        }
+    }
 }
