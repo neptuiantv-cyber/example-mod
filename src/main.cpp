@@ -1,7 +1,9 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCTouchDispatcher.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/LevelInfoLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/UILayer.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -18,6 +20,7 @@ struct Finger {
 };
 
 static std::map<int, Finger> g_fingers;
+static int g_botPresses = 0;
 
 static Finger* activeFinger() {
     Finger* best = nullptr;
@@ -29,6 +32,49 @@ static Finger* activeFinger() {
     }
     return best;
 }
+
+static bool inputLocked() {
+    if (Mod::get()->getSettingValue<bool>("lock-input")) return true;
+    return Mod::get()->getSettingValue<bool>("auto-lock") && g_botPresses >= 2;
+}
+
+static std::string levelKey(char const* prefix, GJGameLevel* level) {
+    return fmt::format(
+        "{}-{}-{}", prefix, level->m_levelID.value(), std::string(level->m_levelName)
+    );
+}
+
+struct Stats {
+    double lastDown[2] = { -1.0, -1.0 };
+    bool held[2] = { false, false };
+    double minGap = 1e9;
+    double minHold = 1e9;
+    int clicks = 0;
+
+    void press(int player, double time) {
+        if (held[player]) return;
+        if (lastDown[player] >= 0.0) {
+            minGap = std::min(minGap, (time - lastDown[player]) * 1000.0);
+        }
+        lastDown[player] = time;
+        held[player] = true;
+        clicks++;
+    }
+
+    void release(int player, double time) {
+        if (!held[player]) return;
+        minHold = std::min(minHold, (time - lastDown[player]) * 1000.0);
+        held[player] = false;
+    }
+
+    void commit(GJGameLevel* level) {
+        if (!level || clicks < 5) return;
+        std::vector<double> data { minGap, minHold, static_cast<double>(clicks) };
+        Mod::get()->setSavedValue(levelKey("react", level), data);
+    }
+};
+
+static Stats g_stats;
 
 struct Point {
     double t;
@@ -166,12 +212,12 @@ public:
         if (g_dots == this) g_dots = nullptr;
     }
 
-    void press(int player) {
+    void press(int player, bool bot) {
         auto& dot = m_dots[player];
         double time = levelTime();
         dot.held = true;
         dot.linger = 0.08f;
-        dot.finger = activeFinger();
+        dot.finger = bot ? nullptr : activeFinger();
         dot.human = dot.finger != nullptr;
         dot.stroke = -1;
 
@@ -269,43 +315,98 @@ class $modify(CCTouchDispatcher) {
     }
 };
 
+class $modify(UILayer) {
+    bool ccTouchBegan(CCTouch* touch, CCEvent* event) {
+        if (PlayLayer::get() && inputLocked()) return false;
+        return UILayer::ccTouchBegan(touch, event);
+    }
+};
+
 class $modify(GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
 
-        if (!g_dots || button != static_cast<int>(PlayerButton::Jump)) return;
+        if (button != static_cast<int>(PlayerButton::Jump)) return;
         if (static_cast<GJBaseGameLayer*>(PlayLayer::get()) != this) return;
 
         int player = isPlayer1 ? 0 : 1;
-        if (down) g_dots->press(player);
-        else g_dots->release(player);
+        double time = m_gameState.m_levelTime;
+
+        if (down) {
+            bool bot = inputLocked() || !activeFinger();
+            if (bot) g_botPresses++;
+            g_stats.press(player, time);
+            if (g_dots) g_dots->press(player, bot);
+        } else {
+            g_stats.release(player, time);
+            if (g_dots) g_dots->release(player);
+        }
     }
 };
 
 class $modify(PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
+        g_botPresses = 0;
+        g_stats = Stats {};
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
         if (!Mod::get()->getSettingValue<bool>("enabled")) return true;
 
-        auto key = fmt::format(
-            "path-{}-{}", level->m_levelID.value(), std::string(level->m_levelName)
-        );
-        if (auto dots = ClickDots::create(key)) this->addChild(dots, 10000);
+        if (auto dots = ClickDots::create(levelKey("path", level))) {
+            this->addChild(dots, 10000);
+        }
         return true;
     }
 
     void resetLevel() {
+        g_stats.commit(m_level);
         PlayLayer::resetLevel();
+        g_stats = Stats {};
         if (g_dots) g_dots->reset();
     }
 
     void levelComplete() {
+        g_stats.commit(m_level);
         if (g_dots) g_dots->save();
         PlayLayer::levelComplete();
     }
 
     void onQuit() {
+        g_stats.commit(m_level);
         if (g_dots) g_dots->save();
         PlayLayer::onQuit();
+    }
+};
+
+class $modify(LevelInfoLayer) {
+    bool init(GJGameLevel* level, bool challenge) {
+        if (!LevelInfoLayer::init(level, challenge)) return false;
+
+        auto data = Mod::get()->getSavedValue<std::vector<double>>(levelKey("react", level));
+        if (data.size() < 3) return true;
+
+        double gap = data[0];
+        double hold = data[1];
+        bool inhuman =
+            gap < Mod::get()->getSettingValue<int64_t>("min-gap") ||
+            hold < Mod::get()->getSettingValue<int64_t>("min-hold");
+
+        auto text = fmt::format(
+            "{}\nGap {:.0f} ms\nHold {:.0f} ms", inhuman ? "Inhuman" : "Human-like", gap, hold
+        );
+        auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+        label->setScale(0.3f);
+        label->setAnchorPoint({ 1.f, 0.5f });
+        label->setColor(inhuman ? ccColor3B { 255, 80, 80 } : ccColor3B { 80, 255, 80 });
+
+        auto win = CCDirector::get()->getWinSize();
+        CCPoint pos { win.width - 60.f, win.height / 2.f };
+        if (auto info = this->getChildByIDRecursive("info-button")) {
+            auto world = info->getParent()->convertToWorldSpace(info->getPosition());
+            pos = this->convertToNodeSpace(world);
+            pos.x -= info->getScaledContentSize().width / 2.f + 6.f;
+        }
+        label->setPosition(pos);
+        this->addChild(label, 100);
+        return true;
     }
 };
