@@ -1,75 +1,14 @@
 {
     "geode": "6.1.0",
-    "gd": {
-        "android": "2.2091"
-    },
+    "gd": { "android": "2.2091" },
     "id": "marzious.click-indicator",
     "name": "Click Indicator",
-    "version": "v1.3.0",
+    "version": "v2.0.0",
     "developer": "Marzious",
-    "description": "Click dot, macro input lock, click check, deaths and a secret menu.",
-    "dependencies": {
-        "geode.node-ids": ">=v1.25.0"
-    },
+    "description": "Macro record and replay with click dot and deaths.",
     "settings": {
-        "enabled": {
-            "type": "bool",
-            "name": "Show Click Dot",
-            "default": true
-        },
-        "show-status": {
-            "type": "bool",
-            "name": "Show Status Text",
-            "default": true
-        },
-        "size": {
-            "type": "int",
-            "name": "Dot Size",
-            "default": 22,
-            "min": 6,
-            "max": 100,
-            "control": { "slider": true }
-        },
-        "opacity": {
-            "type": "int",
-            "name": "Opacity %",
-            "default": 55,
-            "min": 10,
-            "max": 100,
-            "control": { "slider": true }
-        },
-        "record-path": {
-            "type": "bool",
-            "name": "Record Finger Path",
-            "default": true
-        },
-        "use-path": {
-            "type": "bool",
-            "name": "Replay Finger Path",
-            "default": true
-        },
-        "side": {
-            "type": "string",
-            "name": "Macro Click Side",
-            "default": "Right",
-            "one-of": ["Left", "Right"]
-        },
-        "auto-lock": {
-            "type": "bool",
-            "name": "Auto Lock During Macro",
-            "default": true
-        },
-        "lock-input": {
-            "type": "bool",
-            "name": "Always Lock Finger",
-            "default": false
-        },
-        "max-cps": {
-            "type": "int",
-            "name": "Human Max CPS",
-            "default": 20,
-            "min": 10,
-            "max": 60
-        }
+        "size": { "type": "int", "name": "Dot Size", "default": 22, "min": 6, "max": 100 },
+        "opacity": { "type": "int", "name": "Opacity %", "default": 55, "min": 10, "max": 100 },
+        "side": { "type": "string", "name": "Dot Position", "default": "Finger", "one-of": ["Finger", "Left", "Right"] }
     }
 }
