@@ -1,283 +1,222 @@
 #include <Geode/Geode.hpp>
-#include <Geode/modify/CCTouchDispatcher.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/LevelInfoLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
-#include <random>
+#include <algorithm>
+#include <cmath>
+#include <map>
 
 using namespace geode::prelude;
-using Doubles = std::vector<double>;
 
-struct Input { int frame; int kind; int button; int player; float x; float y; };
+namespace {
+    struct Track {
+        std::vector<double> presses;
+        std::vector<double> gaps;
+        std::vector<double> holds;
+        double down[2] = { -1.0, -1.0 };
+        double last[2] = { -1.0, -1.0 };
+    };
 
-struct Bot {
-    std::vector<Input> inputs;
-    Doubles spots;
-    bool recording = false;
-    bool playing = false;
-    bool injecting = false;
-    bool resetting = false;
-    bool dying = false;
-    bool held[2][4] = {};
-    size_t index = 0;
-    int done = 0;
-    float randomTarget = 0.f;
-    CCSprite* dot = nullptr;
-    CCLabelBMFont* label = nullptr;
-};
+    Track g_track;
 
-static Bot g_bot;
-static CCPoint g_finger;
-
-static int64_t times() { return Mod::get()->getSavedValue<int64_t>("times"); }
-
-static std::string levelKey(char const* prefix, GJGameLevel* level) {
-    return fmt::format("{}-{}-{}", prefix, level->m_levelID.value(), std::string(level->m_levelName));
-}
-
-static void setStatus() {
-    if (!g_bot.label) return;
-    g_bot.label->setString(g_bot.recording ? "REC" : g_bot.playing ? "BOT REPLAY" : "Ready");
-}
-
-static CCPoint dotPosition(CCPoint finger) {
-    auto win = CCDirector::get()->getWinSize();
-    auto side = Mod::get()->getSettingValue<std::string>("side");
-    if (side == "Left") return { win.width * 0.15f, win.height * 0.3f };
-    if (side == "Right") return { win.width * 0.85f, win.height * 0.3f };
-    return { finger.x * win.width, finger.y * win.height };
-}
-
-static CCPoint fingerNow() {
-    auto win = CCDirector::get()->getWinSize();
-    return { g_finger.x / win.width, g_finger.y / win.height };
-}
-
-static void showDot(int kind, CCPoint finger) {
-    if (!g_bot.dot) return;
-    if (kind == 0) {
-        g_bot.dot->setVisible(false);
-        return;
+    std::string statsKey(GJGameLevel* level) {
+        return fmt::format("stats-{}-{}", level->m_levelID.value(), std::string(level->m_levelName));
     }
-    g_bot.dot->setPosition(dotPosition(finger));
-    g_bot.dot->setVisible(true);
-}
 
-static void addInput(int frame, int kind, int button, int player) {
-    auto pos = fingerNow();
-    g_bot.inputs.push_back({ frame, kind, button, player, pos.x, pos.y });
-}
-
-static void saveMacro(GJGameLevel* level) {
-    Doubles data;
-    for (auto& i : g_bot.inputs) {
-        data.insert(data.end(), {
-            double(i.frame), double(i.kind), double(i.button), double(i.player), i.x, i.y
-        });
+    double average(std::vector<double> const& values) {
+        if (values.empty()) return 0.0;
+        double sum = 0.0;
+        for (auto v : values) sum += v;
+        return sum / values.size();
     }
-    Mod::get()->setSavedValue(levelKey("macro", level), data);
-    Mod::get()->setSavedValue(levelKey("spots", level), g_bot.spots);
-}
 
-static void loadMacro(GJGameLevel* level) {
-    auto data = Mod::get()->getSavedValue<Doubles>(levelKey("macro", level));
-    for (size_t i = 0; i + 6 <= data.size(); i += 6) {
-        g_bot.inputs.push_back({
-            int(data[i]), int(data[i + 1]), int(data[i + 2]), int(data[i + 3]),
-            float(data[i + 4]), float(data[i + 5])
-        });
+    double lowest(std::vector<double> const& values) {
+        return values.empty() ? 0.0 : *std::min_element(values.begin(), values.end());
     }
-    g_bot.spots = Mod::get()->getSavedValue<Doubles>(levelKey("spots", level));
-}
 
-class $modify(CCTouchDispatcher) {
-    void touches(CCSet* set, CCEvent* event, unsigned int type) {
-        for (auto it = set->begin(); it != set->end(); ++it) {
-            g_finger = static_cast<CCTouch*>(*it)->getLocation();
+    std::vector<double> calculate(double duration) {
+        auto times = g_track.presses;
+        std::sort(times.begin(), times.end());
+
+        size_t start = 0;
+        size_t peak = 0;
+        for (size_t i = 0; i < times.size(); i++) {
+            while (times[i] - times[start] >= 1.0) start++;
+            peak = std::max(peak, i - start + 1);
         }
-        CCTouchDispatcher::touches(set, event, type);
+
+        double mean = average(g_track.gaps);
+        double spread = 0.0;
+        std::map<int, int> buckets;
+        int common = 0;
+        for (auto gap : g_track.gaps) {
+            spread += (gap - mean) * (gap - mean);
+            common = std::max(common, ++buckets[static_cast<int>(std::round(gap * 0.24))]);
+        }
+
+        bool enough = g_track.gaps.size() >= 20;
+
+        return {
+            static_cast<double>(peak),
+            duration > 0.0 ? times.size() / duration : 0.0,
+            lowest(g_track.gaps),
+            lowest(g_track.holds),
+            average(g_track.holds),
+            enough ? std::sqrt(spread / g_track.gaps.size()) : -1.0,
+            enough ? common * 100.0 / g_track.gaps.size() : -1.0
+        };
     }
-};
+}
 
-class $modify(GJBaseGameLayer) {
+class $modify(StatsGameLayer, GJBaseGameLayer) {
+    static void onModify(auto& self) {
+        (void)self.setHookPriorityPre("GJBaseGameLayer::handleButton", Priority::Late);
+    }
+
     void handleButton(bool down, int button, bool isPlayer1) {
-        bool mine = static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this;
-        if (mine && g_bot.playing && !g_bot.injecting && !g_bot.resetting) return;
-
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
 
-        if (!mine || !g_bot.recording || g_bot.resetting || button < 1 || button > 3) return;
+        if (button != 1 || static_cast<GJBaseGameLayer*>(PlayLayer::get()) != this) return;
+
         int player = isPlayer1 ? 0 : 1;
-        g_bot.held[player][button] = down;
-        addInput(m_gameState.m_currentProgress, down ? 1 : 0, button, player);
-        showDot(down ? 1 : 0, fingerNow());
-    }
+        double time = m_gameState.m_levelTime;
 
-    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
-        if (static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) {
-            int frame = m_gameState.m_currentProgress;
-
-            while (g_bot.playing && g_bot.index < g_bot.inputs.size()
-                && g_bot.inputs[g_bot.index].frame <= frame) {
-                auto input = g_bot.inputs[g_bot.index++];
-                if (input.kind != 2) {
-                    g_bot.injecting = true;
-                    this->handleButton(input.kind == 1, input.button, input.player == 0);
-                    g_bot.injecting = false;
-                }
-                showDot(input.kind, { input.x, input.y });
+        if (down && g_track.down[player] < 0.0) {
+            if (g_track.last[player] >= 0.0) {
+                g_track.gaps.push_back((time - g_track.last[player]) * 1000.0);
             }
-
-            if (g_bot.recording && g_bot.dot && g_bot.dot->isVisible() && !g_bot.inputs.empty()) {
-                auto pos = fingerNow();
-                auto& last = g_bot.inputs.back();
-                if (std::abs(pos.x - last.x) + std::abs(pos.y - last.y) > 0.005f) {
-                    addInput(frame, 2, 1, 0);
-                    showDot(2, pos);
-                }
-            }
+            g_track.presses.push_back(time);
+            g_track.down[player] = time;
+            g_track.last[player] = time;
+        } else if (!down && g_track.down[player] >= 0.0) {
+            g_track.holds.push_back((time - g_track.down[player]) * 1000.0);
+            g_track.down[player] = -1.0;
         }
-        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
     }
 };
 
-class $modify(BotLayer, PlayLayer) {
-    bool init(GJGameLevel* level, bool dontCreateObjects) {
-        g_bot = Bot {};
-        loadMacro(level);
-        if (!PlayLayer::init(level, dontCreateObjects)) return false;
-
-        auto win = CCDirector::get()->getWinSize();
-
-        g_bot.dot = CCSprite::createWithSpriteFrameName("d_circle_01_001.png");
-        if (g_bot.dot) {
-            float size = Mod::get()->getSettingValue<int64_t>("size");
-            g_bot.dot->setScale(size / g_bot.dot->getContentSize().width);
-            g_bot.dot->setOpacity(Mod::get()->getSettingValue<int64_t>("opacity") * 255 / 100);
-            g_bot.dot->setVisible(false);
-            this->addChild(g_bot.dot, 10000);
-        }
-
-        g_bot.label = CCLabelBMFont::create("Ready", "bigFont.fnt");
-        g_bot.label->setScale(0.35f);
-        g_bot.label->setPosition({ win.width / 2.f, win.height - 24.f });
-        this->addChild(g_bot.label, 10000);
-
-        auto menu = CCMenu::create();
-        menu->setPosition({ 0.f, 0.f });
-        menu->setTouchPriority(-500);
-        this->addButton(menu, "Rec", menu_selector(BotLayer::onRec), win.height * 0.68f);
-        this->addButton(menu, "Play", menu_selector(BotLayer::onPlayMacro), win.height * 0.54f);
-        auto text = fmt::format("Deaths x{}", times());
-        this->addButton(menu, text.c_str(), menu_selector(BotLayer::onDeaths), win.height * 0.40f);
-        m_uiLayer->addChild(menu, 100);
-        return true;
-    }
-
-    void addButton(CCMenu* menu, char const* text, SEL_MenuHandler action, float y) {
-        auto sprite = ButtonSprite::create(text);
-        sprite->setScale(0.5f);
-        sprite->setCascadeOpacityEnabled(true);
-        sprite->setOpacity(150);
-        auto button = CCMenuItemSpriteExtra::create(sprite, this, action);
-        button->setPosition({ 36.f, y });
-        menu->addChild(button);
-    }
-
-    void onRec(CCObject*) {
-        if (g_bot.recording) {
-            g_bot.recording = false;
-            saveMacro(m_level);
-        } else {
-            g_bot.playing = false;
-            g_bot.recording = true;
-            g_bot.inputs.clear();
-            g_bot.spots.clear();
-            this->resetLevelFromStart();
-        }
-        setStatus();
-    }
-
-    void onPlayMacro(CCObject*) {
-        if (g_bot.playing) {
-            g_bot.playing = false;
-        } else {
-            if (g_bot.recording) saveMacro(m_level);
-            g_bot.recording = false;
-            if (g_bot.inputs.empty()) {
-                Notification::create("No macro recorded yet")->show();
-            } else {
-                g_bot.playing = true;
-                g_bot.done = 0;
-                this->resetLevelFromStart();
-            }
-        }
-        setStatus();
-    }
-
-    void onDeaths(CCObject* sender) {
-        int64_t value = (times() + 1) % 11;
-        Mod::get()->setSavedValue<int64_t>("times", value);
-        auto button = static_cast<CCMenuItemSpriteExtra*>(sender);
-        static_cast<ButtonSprite*>(button->getNormalImage())
-            ->setString(fmt::format("Deaths x{}", value).c_str());
-    }
-
-    void postUpdate(float dt) {
-        PlayLayer::postUpdate(dt);
-        if (!g_bot.playing || g_bot.dying || m_isPracticeMode) return;
-        if (!m_player1 || m_player1->m_isDead || times() == 0) return;
-
-        float percent = this->getCurrentPercent();
-        bool die = false;
-        if (g_bot.spots.empty()) {
-            die = g_bot.done < times() && percent >= g_bot.randomTarget;
-        } else {
-            auto spot = static_cast<size_t>(g_bot.done / times());
-            die = spot < g_bot.spots.size() && percent >= g_bot.spots[spot];
-        }
-        if (die) {
-            g_bot.dying = true;
-            this->destroyPlayer(m_player1, nullptr);
-        }
-    }
-
+class $modify(StatsPlayLayer, PlayLayer) {
     void resetLevel() {
-        static std::mt19937 rng { std::random_device {}() };
-        if (g_bot.recording && m_isPracticeMode && m_player1 && m_player1->m_isDead) {
-            g_bot.spots.push_back(this->getCurrentPercent());
-        }
-        if (g_bot.dying) g_bot.done++;
-        g_bot.dying = false;
-        g_bot.randomTarget = std::uniform_real_distribution<float>(5.f, 85.f)(rng);
-
-        g_bot.resetting = true;
         PlayLayer::resetLevel();
-        g_bot.resetting = false;
-
-        int frame = m_gameState.m_currentProgress;
-        if (g_bot.recording) {
-            std::erase_if(g_bot.inputs, [&](Input const& i) { return i.frame >= frame; });
-            for (int player = 0; player < 2; player++) {
-                for (int button = 1; button <= 3; button++) {
-                    if (g_bot.held[player][button] && frame > 0) addInput(frame, 0, button, player);
-                    g_bot.held[player][button] = false;
-                }
-            }
-        }
-        g_bot.index = 0;
-        while (g_bot.index < g_bot.inputs.size() && g_bot.inputs[g_bot.index].frame < frame) {
-            g_bot.index++;
-        }
-        if (g_bot.dot) g_bot.dot->setVisible(false);
+        g_track = Track {};
     }
 
     void levelComplete() {
-        if (g_bot.recording) {
-            g_bot.recording = false;
-            saveMacro(m_level);
-            setStatus();
+        if (!m_isPracticeMode && !g_track.presses.empty()) {
+            Mod::get()->setSavedValue(statsKey(m_level), calculate(m_gameState.m_levelTime));
         }
-        g_bot.done = 0;
         PlayLayer::levelComplete();
+    }
+};
+
+class StatsWindow : public geode::Popup {
+    void slideIn(CCNode* node, CCPoint target, float delay) {
+        node->setPosition({ target.x - 320.f, target.y });
+        node->runAction(CCSequence::create(
+            CCDelayTime::create(delay),
+            CCEaseBackOut::create(CCMoveTo::create(0.35f, target)),
+            nullptr
+        ));
+    }
+
+    CCLabelBMFont* text(CCNode* parent, std::string const& value, float scale, CCPoint pos, ccColor3B color) {
+        auto label = CCLabelBMFont::create(value.c_str(), "bigFont.fnt");
+        label->setScale(scale);
+        label->setColor(color);
+        label->setPosition(pos);
+        parent->addChild(label);
+        return label;
+    }
+
+    bool init(GJGameLevel* level) {
+        if (!Popup::init(300.f, 260.f)) return false;
+        m_noElasticity = true;
+        m_bgSprite->setColor({ 25, 25, 32 });
+        this->setTitle("Click Stats");
+
+        auto data = Mod::get()->getSavedValue<std::vector<double>>(statsKey(level));
+        bool played = data.size() == 7;
+
+        char const* names[7] = {
+            "Peak CPS", "Average CPS", "Fastest Gap", "Shortest Hold",
+            "Average Hold", "Timing Spread", "Same Gap"
+        };
+        char const* units[7] = { "", "", " ms", " ms", " ms", " ms", "%" };
+        double limits[7] = { 20.0, 12.0, 25.0, 8.0, 25.0, 8.0, 40.0 };
+        bool higherIsBad[7] = { true, true, false, false, false, false, true };
+
+        int flags = 0;
+        for (int i = 0; i < 7; i++) {
+            bool known = played && data[i] >= 0.0;
+            if ((i == 2 && known && data[i] == 0.0)) known = false;
+            bool bad = known && (higherIsBad[i] ? data[i] > limits[i] : data[i] < limits[i]);
+            if (bad) flags++;
+
+            ccColor3B color = !known ? ccColor3B { 150, 150, 160 }
+                : bad ? ccColor3B { 255, 80, 90 } : ccColor3B { 80, 255, 150 };
+
+            auto row = CCNode::create();
+            auto back = CCLayerColor::create({ 45, 45, 58, 220 }, 270.f, 21.f);
+            row->addChild(back);
+            auto stripe = CCLayerColor::create({ color.r, color.g, color.b, 255 }, 4.f, 21.f);
+            row->addChild(stripe);
+
+            auto name = this->text(row, names[i], 0.35f, { 12.f, 11.f }, { 255, 255, 255 });
+            name->setAnchorPoint({ 0.f, 0.5f });
+
+            auto shown = known ? fmt::format("{:.1f}{}", data[i], units[i]) : std::string("--");
+            auto value = this->text(row, shown, 0.35f, { 262.f, 11.f }, color);
+            value->setAnchorPoint({ 1.f, 0.5f });
+
+            m_mainLayer->addChild(row);
+            this->slideIn(row, { 15.f, 200.f - i * 24.f }, 0.15f + i * 0.07f);
+        }
+
+        std::string verdict = !played ? "NOT PLAYED" : flags >= 2 ? "INHUMAN" : "HUMAN-LIKE";
+        ccColor3B color = !played ? ccColor3B { 170, 170, 180 }
+            : flags >= 2 ? ccColor3B { 255, 70, 80 } : ccColor3B { 70, 255, 140 };
+
+        auto result = this->text(m_mainLayer, verdict, 0.6f, { 150.f, 25.f }, color);
+        result->setScale(0.f);
+        result->runAction(CCSequence::create(
+            CCDelayTime::create(0.8f),
+            CCEaseBackOut::create(CCScaleTo::create(0.3f, 0.6f)),
+            nullptr
+        ));
+
+        auto home = m_mainLayer->getPosition();
+        m_mainLayer->setPosition({ home.x, home.y + 320.f });
+        m_mainLayer->runAction(CCEaseExponentialOut::create(CCMoveTo::create(0.45f, home)));
+        return true;
+    }
+
+public:
+    static StatsWindow* create(GJGameLevel* level) {
+        auto ret = new StatsWindow();
+        if (ret->init(level)) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
+class $modify(StatsLevelInfo, LevelInfoLayer) {
+    bool init(GJGameLevel* level, bool challenge) {
+        if (!LevelInfoLayer::init(level, challenge)) return false;
+
+        auto sprite = ButtonSprite::create("Stats");
+        sprite->setScale(0.6f);
+        auto button = CCMenuItemExt::createSpriteExtra(sprite, [level](auto) {
+            if (auto window = StatsWindow::create(level)) window->show();
+        });
+
+        auto menu = CCMenu::create();
+        menu->setPosition({ 0.f, 0.f });
+        button->setPosition({ 40.f, CCDirector::get()->getWinSize().height * 0.28f });
+        menu->addChild(button);
+        this->addChild(menu, 100);
+        return true;
     }
 };
